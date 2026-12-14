@@ -2,7 +2,9 @@
 승인된 성도만 보는 사진·영상 앨범. 외부 공개 없음. 설계: ../DESIGN.md (v0.2)
 - backend/: Apps Script 웹앱 (Logic.gs 순수 로직, Code.gs API)
 - docs/: 정적 PWA (GitHub Pages)
-- 테스트: `node --test test/`
+- 테스트: `node --test test/*.test.js`
+- 화면 문구: docs/i18n.js (한국어·English·Español). 화면 파일을 바꾸면 index.html의 `?v=N`을 올린다.
+- backend/*.gs를 바꾸면 Apps Script에 다시 붙여넣고 배포 관리 → 새 버전으로 배포해야 반영된다.
 
 ## 배포 (주인 손이 필요한 단계)
 1. Google Cloud 콘솔 → OAuth 클라이언트 ID(웹) 생성, 승인된 JavaScript 원본에 Pages 주소 추가.

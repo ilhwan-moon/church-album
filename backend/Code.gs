@@ -14,9 +14,22 @@ function sheet_(n){
   if (!sh){ sh = s.insertSheet(n); sh.appendRow(SHEETS[n]); sh.setFrozenRows(1); }
   return sh;
 }
+// 시트가 '2026-12-13'을 날짜로 바꿔 버리면 시간까지 붙어 나오므로 텍스트로 되돌린다
+function tz_(){ try{ return Session.getScriptTimeZone(); }catch(e){ return 'America/Los_Angeles'; } }
+function dayText_(v){
+  if (Object.prototype.toString.call(v)==='[object Date]') return Utilities.formatDate(v, tz_(), 'yyyy-MM-dd');
+  return String(v==null?'':v).replace(/^'/,'').slice(0,10);
+}
+function isoText_(v){
+  if (Object.prototype.toString.call(v)==='[object Date]') return Utilities.formatDate(v, tz_(), "yyyy-MM-dd'T'HH:mm:ss");
+  return String(v==null?'':v);
+}
 function rows_(n){
   var v = sheet_(n).getDataRange().getValues(), h = v.shift();
-  return v.map(function(r,i){ var o={_row:i+2}; h.forEach(function(k,j){o[k]=r[j];}); return o; });
+  return v.map(function(r,i){ var o={_row:i+2}; h.forEach(function(k,j){o[k]=r[j];});
+    if ('앨범ID' in o) o['앨범ID'] = dayText_(o['앨범ID']);
+    if ('촬영시각' in o) o['촬영시각'] = isoText_(o['촬영시각']);
+    return o; });
 }
 function out_(o){ return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON); }
 
@@ -50,7 +63,10 @@ function doPost(e){
     var admin = isAdmin_(email), m = member_(email);
     var level = accessLevel(m ? {status:m['상태']} : null, admin);
     var a = p.action;
-    if (a==='me') return out_({ok:true, email:email, level:level, status:m?m['상태']:null, name:m?m['이름']:null});
+    if (a==='me'){
+      var pending = level==='admin' ? rows_('Members').filter(function(x){return x['상태']===STATUS.PENDING;}).length : 0;
+      return out_({ok:true, email:email, level:level, status:m?m['상태']:null, name:m?m['이름']:null, pending:pending});
+    }
     if (a==='apply'){
       if (level!=='none' || (m && m['상태']!==STATUS.REJECTED)) return out_({ok:true, status:m?m['상태']:level});
       var v = validateApply(p); if(!v.ok) return out_(v);
@@ -62,16 +78,27 @@ function doPost(e){
     }
     if (level==='none') return out_({ok:false, error:'승인 후 이용할 수 있습니다', code:'forbidden'});
 
-    if (a==='albums') return out_({ok:true, albums:albums_(email)});
-    if (a==='media') return out_({ok:true, media:media_(email, String(p.albumId||''), String(p.tag||''))});
-    if (a==='thumb' || a==='file'){
+    if (a==='albums' || a==='home') return out_(home_(email));
+    if (a==='media') return out_({ok:true, media:media_(email, String(p.albumId||''), String(p.tag||''), p.liked===true)});
+    if (a==='thumbs'){
+      var ids = (p.fileIds||[]).slice(0,24), known = knownIds_(), items = {};
+      ids.forEach(function(id){ if (known[id]) { var b = sized_(id, 400, true); if (b) items[id] = b; } });
+      return out_({ok:true, items:items});
+    }
+    if (a==='thumb' || a==='preview'){
+      if (!knownIds_()[p.fileId]) return out_({ok:false, error:'없는 파일'});
+      var t = sized_(p.fileId, a==='thumb'?400:1600, a==='thumb');
+      return t ? out_({ok:true, mime:t.mime, data:t.data}) : out_({ok:false, error:'미리보기 없음'});
+    }
+    if (a==='file'){
       var f = guardFile_(p.fileId);
       if (!f) return out_({ok:false, error:'없는 파일'});
-      var blob = a==='thumb' ? f.getThumbnail() : f.getBlob();
-      if (a==='file') sheet_('Downloads').appendRow([email,p.fileId,new Date()]);
-      if (!blob) return out_({ok:false, error:'미리보기 없음'});
-      return out_({ok:true, mime:blob.getContentType(), data:Utilities.base64Encode(blob.getBytes())});
+      var blob = f.getBlob();
+      if (p.dl) sheet_('Downloads').appendRow([email,p.fileId,new Date()]);
+      if (!blob) return out_({ok:false, error:'파일 없음'});
+      return out_({ok:true, mime:blob.getContentType(), name:f.getName(), data:Utilities.base64Encode(blob.getBytes())});
     }
+    if (a==='dl'){ if (knownIds_()[p.fileId]) sheet_('Downloads').appendRow([email,p.fileId,new Date()]); return out_({ok:true}); }
     if (a==='like'){
       lock.waitLock(10000);
       if (!guardFile_(p.fileId)) return out_({ok:false, error:'없는 파일'});
@@ -92,7 +119,7 @@ function doPost(e){
     if (a==='setAlbum'){
       lock.waitLock(10000);
       var al = rows_('Albums').filter(function(x){return x['앨범ID']===p.albumId;})[0], title=cleanText(p.title,60), ev=cleanText(p.event,40);
-      if (al) sheet_('Albums').getRange(al._row,2,1,2).setValues([[title,ev]]); else sheet_('Albums').appendRow([p.albumId,title,ev,'']);
+      if (al) sheet_('Albums').getRange(al._row,2,1,2).setValues([[title,ev]]); else sheet_('Albums').appendRow(["'"+dayText_(p.albumId),title,ev,'']);
       return out_({ok:true});
     }
     if (a==='setTags'){
@@ -106,7 +133,13 @@ function doPost(e){
       var blob2 = Utilities.newBlob(Utilities.base64Decode(p.data), p.mime, u.name);
       var taken = p.takenAt || null, albumId = albumIdFor(taken, null);
       var file = folderFor_(albumId).createFile(blob2);
-      sheet_('Media').appendRow([file.getId(),albumId,taken||new Date(),String(p.mime).indexOf('video')===0?'video':'image',email,'',u.name]);
+      sheet_('Media').appendRow([file.getId(),"'"+albumId,"'"+(taken||isoText_(new Date())),String(p.mime).indexOf('video')===0?'video':'image',email,parseTags(p.tags).join(','),u.name]);
+      var evName = cleanText(p.event, 60);
+      if (evName){
+        var al2 = rows_('Albums').filter(function(x){return x['앨범ID']===albumId;})[0];
+        if (!al2) sheet_('Albums').appendRow(["'"+albumId,evName,'','']);
+        else if (!al2['제목']) sheet_('Albums').getRange(al2._row,2).setValue(evName);
+      }
       return out_({ok:true, fileId:file.getId(), albumId:albumId});
     }
     if (a==='sync') return out_({ok:true, added:syncInbox()});
@@ -116,6 +149,26 @@ function doPost(e){
 }
 function doGet(){ return out_({ok:true, app:'church-album'}); }
 
+function knownIds_(){ var k={}; rows_('Media').forEach(function(x){k[x['파일ID']]=1;}); return k; }
+// 크기 맞춘 미리보기(base64). Drive 썸네일 링크(=sNNN)를 쓰고, 안 되면 기본 썸네일
+function sized_(id, size, cache){
+  var key = 't'+size+'_'+id, c = null;
+  try{ c = CacheService.getScriptCache(); var hit = c.get(key); if (hit) return JSON.parse(hit); }catch(e){ c = null; }
+  var res = null;
+  try{
+    var tok = ScriptApp.getOAuthToken(), h = {headers:{Authorization:'Bearer '+tok}, muteHttpExceptions:true};
+    var meta = JSON.parse(UrlFetchApp.fetch('https://www.googleapis.com/drive/v3/files/'+encodeURIComponent(id)+'?fields=thumbnailLink', h).getContentText());
+    if (meta.thumbnailLink){
+      var r = UrlFetchApp.fetch(meta.thumbnailLink.replace(/=s\d+$/, '')+'=s'+size, h);
+      if (r.getResponseCode()===200){ var b = r.getBlob(); res = {mime:b.getContentType()||'image/jpeg', data:Utilities.base64Encode(b.getBytes())}; }
+    }
+  }catch(e){ res = null; }
+  if (!res){
+    try{ var tb = DriveApp.getFileById(id).getThumbnail(); if (tb) res = {mime:tb.getContentType(), data:Utilities.base64Encode(tb.getBytes())}; }catch(e){}
+  }
+  if (res && cache && c && res.data.length < 95000){ try{ c.put(key, JSON.stringify(res), 21600); }catch(e){} }
+  return res;
+}
 function guardFile_(id){
   if (!id) return null;
   var known = rows_('Media').some(function(x){return x['파일ID']===id;});   // 앨범에 등록된 파일만 전달
@@ -128,23 +181,31 @@ function folderFor_(albumId){
   var d = yf.getFoldersByName(albumId), df = d.hasNext()?d.next():yf.createFolder(albumId);
   return df;
 }
-function albums_(email){
+function home_(email){
   var media = rows_('Media'), meta = {};
   rows_('Albums').forEach(function(a){meta[a['앨범ID']]=a;});
   var likes = {}; rows_('Likes').forEach(function(l){likes[l['파일ID']]=(likes[l['파일ID']]||0)+1;});
-  var by = {};
+  var by = {}, tags = {};
   media.forEach(function(m){
-    var id=m['앨범ID'], o = by[id] || (by[id]={albumId:id,title:(meta[id]&&meta[id]['제목'])||'',event:(meta[id]&&meta[id]['행사'])||'',count:0,likes:0,cover:m['파일ID']});
-    o.count++; o.likes += likes[m['파일ID']]||0;
+    var id=m['앨범ID'], o = by[id] || (by[id]={albumId:id,title:(meta[id]&&meta[id]['제목'])||'',event:(meta[id]&&meta[id]['행사'])||'',count:0,videos:0,likes:0,cover:(meta[id]&&meta[id]['커버'])||m['파일ID']});
+    o.count++; if (m['종류']==='video') o.videos++; o.likes += likes[m['파일ID']]||0;
+    String(m['태그']||'').split(',').filter(Boolean).forEach(function(t){ tags[t]=(tags[t]||0)+1; });
   });
-  return Object.keys(by).sort().reverse().map(function(k){return by[k];});
+  var featured = media.filter(function(m){return likes[m['파일ID']] && m['종류']!=='video';})
+    .sort(function(a,b){return likes[b['파일ID']]-likes[a['파일ID']];}).slice(0,12)
+    .map(function(m){return {fileId:m['파일ID'], albumId:m['앨범ID'], likes:likes[m['파일ID']]};});
+  return {ok:true, total:media.length,
+    albums:Object.keys(by).sort().reverse().map(function(k){return by[k];}),
+    tags:Object.keys(tags).map(function(t){return {tag:t,count:tags[t]};}).sort(function(a,b){return b.count-a.count;}),
+    featured:featured};
 }
-function media_(email, albumId, tag){
+function media_(email, albumId, tag, onlyLiked){
   var liked = {}, count = {};
   rows_('Likes').forEach(function(l){count[l['파일ID']]=(count[l['파일ID']]||0)+1; if(normalizeEmail(l['이메일'])===email) liked[l['파일ID']]=true;});
   return rows_('Media').filter(function(m){
-    return (!albumId || m['앨범ID']===albumId) && (!tag || String(m['태그']).split(',').indexOf(tag)>=0);
-  }).map(function(m){return {fileId:m['파일ID'],albumId:m['앨범ID'],kind:m['종류'],name:m['이름'],tags:String(m['태그']).split(',').filter(Boolean),likes:count[m['파일ID']]||0,liked:!!liked[m['파일ID']]};});
+    return (!albumId || m['앨범ID']===albumId) && (!tag || String(m['태그']).split(',').indexOf(tag)>=0) && (!onlyLiked || liked[m['파일ID']]);
+  }).map(function(m){return {fileId:m['파일ID'],albumId:m['앨범ID'],taken:m['촬영시각'],kind:m['종류'],name:m['이름'],tags:String(m['태그']).split(',').filter(Boolean),likes:count[m['파일ID']]||0,liked:!!liked[m['파일ID']]};})
+   .sort(function(a,b){ return a.albumId===b.albumId ? (a.taken<b.taken?-1:a.taken>b.taken?1:0) : (a.albumId<b.albumId?1:-1); });
 }
 // 드라이브 폴더에 직접 올린 파일 수집(영상 등). 시간 트리거 또는 관리자 'sync'
 function syncInbox(){
@@ -157,7 +218,7 @@ function syncInbox(){
     var mime = f.getMimeType(); if (ALLOWED_MIME.indexOf(mime)<0) continue;
     var taken = f.getDateCreated(), id = albumIdFor(taken, null);
     f.moveTo(folderFor_(id));
-    sheet_('Media').appendRow([f.getId(),id,taken,mime.indexOf('video')===0?'video':'image','drive-sync','',f.getName()]);
+    sheet_('Media').appendRow([f.getId(),"'"+id,"'"+isoText_(taken),mime.indexOf('video')===0?'video':'image','drive-sync','',f.getName()]);
     n++;
   }
   return n;
