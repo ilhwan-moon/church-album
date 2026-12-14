@@ -28,5 +28,5 @@ t('관리자 가능, 신청 흐름',()=>{
   const call=load([],'adm@x');
   a.equal(call({action:'members',token:'ADM@x'}).ok,true);
   a.equal(call({action:'apply',token:'n@x',name:'홍',group:'a',check:'1234',agree:true}).status,'신청중');
-  a.equal(call({action:'apply',token:'n@x',name:'',group:'a',check:'1234',agree:true}).ok,false);
+  a.equal(call({action:'apply',token:'n2@x',name:'',group:'a',check:'1234',agree:true}).ok,false);
 });
