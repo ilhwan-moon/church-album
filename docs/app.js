@@ -4,8 +4,11 @@ var C=window.ALBUM_CONFIG,app=document.getElementById('app'),tok=sessionStorage.
 function h(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
 function api(action,extra){
   return fetch(C.API_URL,{method:'POST',headers:{'Content-Type':'text/plain'},body:JSON.stringify(Object.assign({action:action,token:tok},extra||{}))})
-   .then(function(r){return r.json();}).then(function(j){if(j.code==='auth'){sessionStorage.removeItem('tok');tok=null;login();throw new Error('auth');}return j;});
+   .then(function(r){return r.text();}).then(function(t){var j;try{j=JSON.parse(t);}catch(e){showErr('서버 오류: '+t.replace(/<[^>]*>/g,' ').replace(/\s+/g,' ').slice(0,200));throw e;}
+     if(j.code==='auth'){sessionStorage.removeItem('tok');tok=null;login();showErr('로그인 확인에 실패했습니다'+(j.reason?' ('+j.reason+')':'')+'.');throw new Error('auth');}return j;})
+   .catch(function(e){if(e&&e.message!=='auth'&&!(e instanceof SyntaxError))showErr('연결 오류: '+e.message);throw e;});
 }
+function showErr(m){var b=app.querySelector('.box');if(!b)return;var e=b.querySelector('.err');if(!e){e=document.createElement('p');e.className='err';b.appendChild(e);}e.textContent=m;}
 function login(){
   if(!C.API_URL||!C.CLIENT_ID){app.innerHTML='<div class="box">아직 설정되지 않았습니다. 관리자에게 문의하세요.</div>';return;}
   app.innerHTML='<div class="box"><p>성도교제 앨범은 승인된 성도만 볼 수 있습니다.<br>구글 계정으로 로그인하세요.</p><div id="g"></div></div>';

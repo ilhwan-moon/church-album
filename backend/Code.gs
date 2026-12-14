@@ -20,13 +20,16 @@ function rows_(n){
 }
 function out_(o){ return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON); }
 
+var authReason_ = '';
 function verify_(idToken){
-  if (!idToken) return null;
+  authReason_ = '';
+  if (!idToken) { authReason_ = 'no-token'; return null; }
   var r = UrlFetchApp.fetch('https://oauth2.googleapis.com/tokeninfo?id_token='+encodeURIComponent(idToken), {muteHttpExceptions:true});
-  if (r.getResponseCode()!==200) return null;
+  if (r.getResponseCode()!==200) { authReason_ = 'tokeninfo-'+r.getResponseCode(); return null; }
   var t = JSON.parse(r.getContentText());
-  if (t.aud !== P.getProperty('CLIENT_ID') || t.email_verified!=='true') return null;
-  if (Number(t.exp) < Date.now()/1000) return null;
+  if (t.aud !== String(P.getProperty('CLIENT_ID')||'').trim()) { authReason_ = 'client-id-mismatch'; return null; }
+  if (String(t.email_verified)!=='true') { authReason_ = 'email-not-verified'; return null; }
+  if (Number(t.exp) < Date.now()/1000) { authReason_ = 'expired'; return null; }
   return normalizeEmail(t.email);
 }
 function isAdmin_(email){
@@ -43,7 +46,7 @@ function doPost(e){
   try{
     var p = JSON.parse(e.postData.contents);
     var email = verify_(p.token);
-    if (!email) return out_({ok:false, error:'로그인이 필요합니다', code:'auth'});
+    if (!email) return out_({ok:false, error:'로그인이 필요합니다', code:'auth', reason:authReason_});
     var admin = isAdmin_(email), m = member_(email);
     var level = accessLevel(m ? {status:m['상태']} : null, admin);
     var a = p.action;
