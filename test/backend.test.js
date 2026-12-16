@@ -22,7 +22,7 @@ t('승인 성도는 보기 가능하나 관리 기능 불가',()=>{
   a.equal(call({action:'albums',token:'m@x'}).ok,true);
   a.equal(call({action:'thumb',token:'m@x',fileId:'f1'}).ok,true);
   a.equal(call({action:'thumb',token:'m@x',fileId:'zzz'}).ok,false);
-  for(const act of ['members','setMember','upload','setTags','setAlbum','deleteMember','sync']) a.equal(call({action:act,token:'m@x'}).code,'forbidden',act);
+  for(const act of ['members','setMember','upload','setTags','addTags','setAlbum','deleteMember','sync']) a.equal(call({action:act,token:'m@x'}).code,'forbidden',act);
 });
 t('관리자 가능, 신청 흐름',()=>{
   const call=load([],'adm@x');

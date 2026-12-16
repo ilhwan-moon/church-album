@@ -24,7 +24,26 @@ function isoText_(v){
   if (Object.prototype.toString.call(v)==='[object Date]') return Utilities.formatDate(v, tz_(), "yyyy-MM-dd'T'HH:mm:ss");
   return String(v==null?'':v);
 }
+// 시트 읽기는 느리므로 결과를 캐시해 두고, 쓰기가 있으면 버전을 올려 새로 읽는다
+var rowsMemo_ = {}, fresh_ = false;  // fresh_: 쓰기 요청은 캐시 없이 시트를 직접 읽는다(행 번호가 정확해야 함)
+function cache_(){ try{ return CacheService.getScriptCache(); }catch(e){ return null; } }
+function ver_(){ var c = cache_(); return (c && c.get('ver')) || '0'; }
+function bump_(){ rowsMemo_ = {}; var c = cache_(); if (c) try{ c.put('ver', String(Date.now()), 21600); }catch(e){} }
 function rows_(n){
+  if (rowsMemo_[n]) return rowsMemo_[n];
+  if (fresh_) return (rowsMemo_[n] = readRows_(n));
+  var c = cache_(), key = 'r_'+n+'_'+ver_();
+  if (c){ try{
+    var head = c.get(key);
+    if (head){ var keys = []; for (var k=0;k<Number(head);k++) keys.push(key+'_'+k); var parts = c.getAll(keys);
+      if (keys.every(function(x){return parts[x]!=null;})) return (rowsMemo_[n] = JSON.parse(keys.map(function(x){return parts[x];}).join(''))); }
+  }catch(e){} }
+  var out = readRows_(n);
+  if (c){ try{ var js = JSON.stringify(out), chunks = {}, N = Math.ceil(js.length/90000) || 1;
+    if (N <= 30){ for (var i=0;i<N;i++) chunks[key+'_'+i] = js.slice(i*90000,(i+1)*90000); c.putAll(chunks, 21600); c.put(key, String(N), 21600); } }catch(e){} }
+  return (rowsMemo_[n] = out);
+}
+function readRows_(n){
   var v = sheet_(n).getDataRange().getValues(), h = v.shift();
   return v.map(function(r,i){ var o={_row:i+2}; h.forEach(function(k,j){o[k]=r[j];});
     if ('앨범ID' in o) o['앨범ID'] = dayText_(o['앨범ID']);
@@ -55,14 +74,14 @@ function member_(email){
 
 // 서버 단 접근 통제: 승인 전에는 사진·썸네일 요청 전부 거부
 function doPost(e){
-  var lock = LockService.getScriptLock();
+  var lock = LockService.getScriptLock(), wrote = false;
   try{
-    var p = JSON.parse(e.postData.contents);
+    var p = JSON.parse(e.postData.contents), a = p.action;
+    if (/^(apply|like|setMember|deleteMember|setAlbum|setTags|addTags|upload|sync)$/.test(a)) { wrote = true; fresh_ = true; }
     var email = verify_(p.token);
     if (!email) return out_({ok:false, error:'로그인이 필요합니다', code:'auth', reason:authReason_});
     var admin = isAdmin_(email), m = member_(email);
     var level = accessLevel(m ? {status:m['상태']} : null, admin);
-    var a = p.action;
     if (a==='me'){
       var pending = level==='admin' ? rows_('Members').filter(function(x){return x['상태']===STATUS.PENDING;}).length : 0;
       return out_({ok:true, email:email, level:level, status:m?m['상태']:null, name:m?m['이름']:null, pending:pending});
@@ -81,9 +100,8 @@ function doPost(e){
     if (a==='albums' || a==='home') return out_(home_(email));
     if (a==='media') return out_({ok:true, media:media_(email, String(p.albumId||''), String(p.tag||''), p.liked===true)});
     if (a==='thumbs'){
-      var ids = (p.fileIds||[]).slice(0,24), known = knownIds_(), items = {};
-      ids.forEach(function(id){ if (known[id]) { var b = sized_(id, 400, true); if (b) items[id] = b; } });
-      return out_({ok:true, items:items});
+      var known = knownIds_(), ids = (p.fileIds||[]).slice(0,40).filter(function(id){return known[id];});
+      return out_({ok:true, items:sizedMany_(ids, 400)});
     }
     if (a==='thumb' || a==='preview'){
       if (!knownIds_()[p.fileId]) return out_({ok:false, error:'없는 파일'});
@@ -127,6 +145,16 @@ function doPost(e){
       var md = rows_('Media').filter(function(x){return x['파일ID']===p.fileId;})[0]; if(!md) return out_({ok:false,error:'없는 파일'});
       sheet_('Media').getRange(md._row,6).setValue(parseTags(p.tags).join(',')); return out_({ok:true});
     }
+    if (a==='addTags'){  // 여러 장에 태그 한 번에 붙이기(기존 태그는 유지)
+      lock.waitLock(20000);
+      var add = parseTags(p.tags), want = {}; (p.fileIds||[]).forEach(function(id){ want[id]=1; });
+      if (!add.length) return out_({ok:false, error:'태그를 입력하세요'});
+      var sh2 = sheet_('Media'), n2 = 0;
+      rows_('Media').forEach(function(x){ if (!want[x['파일ID']]) return;
+        var cur = String(x['태그']||'').split(',').filter(Boolean), merged = parseTags(cur.concat(add).join(' '));
+        if (merged.join(',') !== cur.join(',')){ sh2.getRange(x._row,6).setValue(merged.join(',')); n2++; } });
+      return out_({ok:true, changed:n2});
+    }
     if (a==='upload'){
       var u = validateUpload(p); if(!u.ok) return out_(u);
       lock.waitLock(20000);
@@ -145,15 +173,15 @@ function doPost(e){
     if (a==='sync') return out_({ok:true, added:syncInbox()});
     return out_({ok:false, error:'알 수 없는 요청'});
   }catch(err){ return out_({ok:false, error:'서버 오류'}); }
-  finally{ try{lock.releaseLock();}catch(x){} }
+  finally{ if (wrote) bump_(); try{lock.releaseLock();}catch(x){} }
 }
 function doGet(){ return out_({ok:true, app:'church-album'}); }
 
 function knownIds_(){ var k={}; rows_('Media').forEach(function(x){k[x['파일ID']]=1;}); return k; }
 // 크기 맞춘 미리보기(base64). Drive 썸네일 링크(=sNNN)를 쓰고, 안 되면 기본 썸네일
 function sized_(id, size, cache){
-  var key = 't'+size+'_'+id, c = null;
-  try{ c = CacheService.getScriptCache(); var hit = c.get(key); if (hit) return JSON.parse(hit); }catch(e){ c = null; }
+  var key = 't'+size+'_'+id, c = cache_();
+  try{ if (c){ var hit = c.get(key); if (hit) return JSON.parse(hit); } }catch(e){}
   var res = null;
   try{
     var tok = ScriptApp.getOAuthToken(), h = {headers:{Authorization:'Bearer '+tok}, muteHttpExceptions:true};
@@ -168,6 +196,24 @@ function sized_(id, size, cache){
   }
   if (res && cache && c && res.data.length < 95000){ try{ c.put(key, JSON.stringify(res), 21600); }catch(e){} }
   return res;
+}
+// 여러 장을 한 번에: 캐시 확인 → Drive 정보·썸네일을 병렬(fetchAll)로 받기
+function sizedMany_(ids, size){
+  var items = {}, c = cache_(), miss = ids.slice();
+  if (c && ids.length){ try{ var got = c.getAll(ids.map(function(id){return 't'+size+'_'+id;}));
+    miss = ids.filter(function(id){ var v = got['t'+size+'_'+id]; if (v){ items[id] = JSON.parse(v); return false; } return true; }); }catch(e){} }
+  if (!miss.length) return items;
+  try{
+    var tok = ScriptApp.getOAuthToken(), hd = {Authorization:'Bearer '+tok};
+    var metas = UrlFetchApp.fetchAll(miss.map(function(id){ return {url:'https://www.googleapis.com/drive/v3/files/'+encodeURIComponent(id)+'?fields=thumbnailLink', headers:hd, muteHttpExceptions:true}; }));
+    var reqIds = [], reqs = [];
+    metas.forEach(function(r, i){ try{ var l = JSON.parse(r.getContentText()).thumbnailLink; if (l){ reqIds.push(miss[i]); reqs.push({url:l.replace(/=s\d+$/, '')+'=s'+size, headers:hd, muteHttpExceptions:true}); } }catch(e){} });
+    var imgs = reqs.length ? UrlFetchApp.fetchAll(reqs) : [], put = {};
+    imgs.forEach(function(r, i){ if (r.getResponseCode()===200){ var b = r.getBlob(), o = {mime:b.getContentType()||'image/jpeg', data:Utilities.base64Encode(b.getBytes())}; items[reqIds[i]] = o; if (o.data.length < 95000) put['t'+size+'_'+reqIds[i]] = JSON.stringify(o); } });
+    if (c && Object.keys(put).length) try{ c.putAll(put, 21600); }catch(e){}
+  }catch(e){}
+  miss.forEach(function(id){ if (!items[id]){ var b = sized_(id, size, true); if (b) items[id] = b; } });
+  return items;
 }
 function guardFile_(id){
   if (!id) return null;
@@ -221,5 +267,6 @@ function syncInbox(){
     sheet_('Media').appendRow([f.getId(),"'"+id,"'"+isoText_(taken),mime.indexOf('video')===0?'video':'image','drive-sync','',f.getName()]);
     n++;
   }
+  if (n) bump_();
   return n;
 }

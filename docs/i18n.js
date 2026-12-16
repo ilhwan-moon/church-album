@@ -1,6 +1,11 @@
 // 화면 문구 (한국어 · English · Español)
 window.T = {
   ko: {
+    settings: '설정', language: '언어', textSize: '글씨 크기', screen: '화면', themeAuto: '자동', themeLight: '밝게', themeDark: '어둡게',
+    size1: '보통 글씨', size2: '큰 글씨', size3: '아주 큰 글씨', ok: '완료', account: '내 계정',
+    tSearch: '찾기', searchPh: '모임 이름, 태그, 날짜로 찾기', results: '찾은 결과', noResult: '찾는 사진이 없어요.', tagsHead: '태그로 모아보기', albumsHead: '모임',
+    addTags: '태그 붙이기', addTagsT: '{n}장에 태그 붙이기', recentTags: '자주 쓴 태그 (누르면 추가)', downloadAll: '모두 받기', apply2: '붙이기', changedN: '{n}장에 태그를 붙였어요',
+    gatheringPick: '최근 모임', downloadingN: '받는 중… {i} / {n}', viewAlbum: '앨범으로', welcomeBack: '반가워요',
     church: 'LA 중앙교회', app: '성도교제 앨범',
     notReady: '아직 설정되지 않았습니다. 관리자에게 문의하세요.',
     loginLead: '성도교제 앨범은 승인된 성도만 볼 수 있습니다.', loginHow: '구글 계정으로 로그인하세요.',
@@ -25,6 +30,11 @@ window.T = {
     sync: '드라이브 inbox 가져오기', synced: '{n}개를 가져왔습니다', zoomIn: '크게', zoomOut: '작게', setCover: '앨범 표지로'
   },
   en: {
+    settings: 'Settings', language: 'Language', textSize: 'Text size', screen: 'Display', themeAuto: 'Auto', themeLight: 'Light', themeDark: 'Dark',
+    size1: 'Normal', size2: 'Large', size3: 'Extra large', ok: 'Done', account: 'My account',
+    tSearch: 'Search', searchPh: 'Search gatherings, tags, dates', results: 'Results', noResult: 'No matching photos.', tagsHead: 'Browse by tag', albumsHead: 'Gatherings',
+    addTags: 'Add tags', addTagsT: 'Add tags to {n}', recentTags: 'Frequent tags (tap to add)', downloadAll: 'Download all', apply2: 'Apply', changedN: 'Tagged {n}',
+    gatheringPick: 'Recent gatherings', downloadingN: 'Downloading… {i} / {n}', viewAlbum: 'Open album', welcomeBack: 'Welcome',
     church: 'LA Central Church', app: 'Fellowship Album',
     notReady: 'Not set up yet. Please contact the administrator.',
     loginLead: 'Only approved church members can view this album.', loginHow: 'Please sign in with Google.',
@@ -49,6 +59,11 @@ window.T = {
     sync: 'Import Drive inbox', synced: 'Imported {n}', zoomIn: 'Larger', zoomOut: 'Smaller', setCover: 'Set as cover'
   },
   es: {
+    settings: 'Ajustes', language: 'Idioma', textSize: 'Tamaño de letra', screen: 'Pantalla', themeAuto: 'Auto', themeLight: 'Claro', themeDark: 'Oscuro',
+    size1: 'Normal', size2: 'Grande', size3: 'Muy grande', ok: 'Listo', account: 'Mi cuenta',
+    tSearch: 'Buscar', searchPh: 'Buscar reuniones, etiquetas, fechas', results: 'Resultados', noResult: 'No hay fotos que coincidan.', tagsHead: 'Por etiqueta', albumsHead: 'Reuniones',
+    addTags: 'Etiquetar', addTagsT: 'Etiquetar {n}', recentTags: 'Etiquetas frecuentes (toque para añadir)', downloadAll: 'Descargar todo', apply2: 'Aplicar', changedN: 'Se etiquetaron {n}',
+    gatheringPick: 'Reuniones recientes', downloadingN: 'Descargando… {i} / {n}', viewAlbum: 'Ver álbum', welcomeBack: 'Bienvenido',
     church: 'LA Central Church', app: 'Álbum de Confraternidad',
     notReady: 'Aún no está configurado. Consulte al administrador.',
     loginLead: 'Solo los miembros aprobados de la iglesia pueden ver este álbum.', loginHow: 'Inicie sesión con Google.',
