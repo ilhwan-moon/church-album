@@ -37,7 +37,32 @@ document.querySelectorAll('#langSeg button').forEach(function(b){ b.onclick = fu
 applyLang();
 
 // ── 서버 ──
+// 예전 서버 코드(붙여넣기 전)에서도 사진이 보이도록 하는 호환 경로
+var legacy = false;
+function day10(v){ var s = String(v||''); if (/^\d{4}-\d{2}-\d{2}T/.test(s) && /Z$/.test(s)){ var d = new Date(s); if (!isNaN(d)) return d.getFullYear()+'-'+('0'+(d.getMonth()+1)).slice(-2)+'-'+('0'+d.getDate()).slice(-2); } return s.slice(0,10); }
 function api(action, extra){
+  if (legacy && LEGACY[action]) return LEGACY[action](extra||{});
+  return api0(action, extra).then(function(j){
+    if (j && j.ok === false && /알 수 없는 요청/.test(j.error||'') && LEGACY[action]){ legacy = true; return LEGACY[action](extra||{}); }
+    return j;
+  });
+}
+var LEGACY = {
+  home: function(){ return api0('albums').then(function(j){ if (!j.ok) return j;
+    var by = {}; j.albums.forEach(function(a){ var id = day10(a.albumId), o = by[id];
+      if (!o) by[id] = {albumId:id, title:a.title, event:a.event, count:a.count, videos:0, likes:a.likes, cover:a.cover, raw:[a.albumId]};
+      else { o.count += a.count; o.likes += a.likes; o.raw.push(a.albumId); } });
+    return {ok:true, albums:Object.keys(by).sort().reverse().map(function(k){ return by[k]; }), tags:[], featured:[]}; }); },
+  media: function(q){ return api0('media', {tag:q.tag||''}).then(function(j){ if (!j.ok) return j;
+    var list = j.media.map(function(m){ m.albumId = day10(m.albumId); return m; })
+      .filter(function(m){ return (!q.albumId || m.albumId === q.albumId) && (!q.liked || m.liked); })
+      .sort(function(a,b){ return a.albumId < b.albumId ? 1 : a.albumId > b.albumId ? -1 : 0; });
+    return {ok:true, media:list}; }); },
+  thumbs: function(q){ var items = {}; return Promise.all((q.fileIds||[]).map(function(id){ return api0('thumb', {fileId:id}).then(function(r){ if (r.ok) items[id] = {mime:r.mime, data:r.data}; }).catch(function(){}); })).then(function(){ return {ok:true, items:items}; }); },
+  preview: function(q){ return api0('file', {fileId:q.fileId}); },
+  dl: function(){ return Promise.resolve({ok:true}); }
+};
+function api0(action, extra){
   return fetch(C.API_URL, {method:'POST', headers:{'Content-Type':'text/plain'}, body:JSON.stringify(Object.assign({action:action, token:tok}, extra||{}))})
     .then(function(r){ return r.text(); })
     .then(function(txt){
@@ -100,7 +125,7 @@ function start(){
     loadHome().then(function(){ route(location.hash); });
   }).catch(function(){});
 }
-function loadHome(){ return api('home').then(function(j){ homeData = j; return j; }); }
+function loadHome(){ return api('home').then(function(j){ if (!j.ok){ app.innerHTML = '<div class="box"><p class="err">'+h(t('serverErr'))+': '+h(j.error)+'</p></div>'; throw new Error('home'); } homeData = j; return j; }); }
 
 function applyView(j){
   tabs.hidden = true;
