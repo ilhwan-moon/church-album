@@ -5,7 +5,9 @@ var SHEETS = {
   Albums:['앨범ID','제목','행사','커버'],
   Media:['파일ID','앨범ID','촬영시각','종류','올린이','태그','이름'],
   Likes:['파일ID','이메일','시각'],
-  Downloads:['이메일','파일ID','시각']
+  Downloads:['이메일','파일ID','시각'],
+  Faces:['파일ID','번호','상자','특징','사람ID'],          // 특징: 기기에서 계산한 얼굴 특징값(128바이트, base64). 사진은 밖으로 안 나감
+  People:['사람ID','이름','공개','숨김','빼기요청']          // 공개=예: 본인 동의를 받은 사람만 성도들에게 보임
 };
 
 function ss_(){ return SpreadsheetApp.openById(P.getProperty('SHEET_ID')); }
@@ -77,7 +79,7 @@ function doPost(e){
   var lock = LockService.getScriptLock(), wrote = false;
   try{
     var p = JSON.parse(e.postData.contents), a = p.action;
-    if (/^(apply|like|setMember|deleteMember|setAlbum|setTags|addTags|upload|sync)$/.test(a)) { wrote = true; fresh_ = true; }
+    if (/^(apply|like|setMember|deleteMember|setAlbum|setTags|addTags|upload|sync|saveFaces|setPerson|assignFaces|deletePerson|clearFaces|faceOptOut)$/.test(a)) { wrote = true; fresh_ = true; }
     var email = verify_(p.token);
     if (!email) return out_({ok:false, error:'로그인이 필요합니다', code:'auth', reason:authReason_});
     var admin = isAdmin_(email), m = member_(email);
@@ -98,7 +100,19 @@ function doPost(e){
     if (level==='none') return out_({ok:false, error:'승인 후 이용할 수 있습니다', code:'forbidden'});
 
     if (a==='albums' || a==='home') return out_(home_(email));
-    if (a==='media') return out_({ok:true, media:media_(email, String(p.albumId||''), String(p.tag||''), p.liked===true)});
+    if (a==='media'){
+      var only = null;
+      if (p.personId){ only = personFiles_(String(p.personId), level==='admin'); }
+      return out_({ok:true, media:media_(email, String(p.albumId||''), String(p.tag||''), p.liked===true, only)});
+    }
+    if (a==='people') return out_({ok:true, people:people_(level==='admin')});
+    if (a==='faceOptOut'){  // 본인 요청: 바로 숨기고 관리자에게 표시
+      lock.waitLock(10000);
+      var pp = rows_('People').filter(function(x){return String(x['사람ID'])===String(p.personId);})[0];
+      if (!pp) return out_({ok:false, error:'없는 사람'});
+      sheet_('People').getRange(pp._row,4,1,2).setValues([['예', email+' '+isoText_(new Date())]]);
+      return out_({ok:true});
+    }
     if (a==='thumbs'){
       var known = knownIds_(), ids = (p.fileIds||[]).slice(0,40).filter(function(id){return known[id];});
       return out_({ok:true, items:sizedMany_(ids, 400)});
@@ -171,6 +185,51 @@ function doPost(e){
       return out_({ok:true, fileId:file.getId(), albumId:albumId});
     }
     if (a==='sync') return out_({ok:true, added:syncInbox()});
+    if (a==='faces') return out_({ok:true, faces:rows_('Faces').map(function(f){return {fileId:f['파일ID'], no:Number(f['번호'])||0, box:String(f['상자']||'').replace(/^'/,''), desc:String(f['특징']||'').replace(/^'/,''), personId:String(f['사람ID']||'')};}), people:people_(true)});
+    if (a==='saveFaces'){
+      lock.waitLock(20000);
+      var knownF = knownIds_(), done = {}, add2 = [];
+      rows_('Faces').forEach(function(f){ done[f['파일ID']] = 1; });
+      (p.items||[]).slice(0,50).forEach(function(it){
+        var fid = String(it && it.fileId || '');
+        if (!knownF[fid] || done[fid]) return; done[fid] = 1;
+        var fs = (it.faces||[]).map(cleanFace_).filter(Boolean).slice(0,40);
+        if (!fs.length) add2.push([fid, 0, '', '', '']);   // 얼굴 없음도 기록(다시 분석 안 하도록)
+        fs.forEach(function(f, i){ add2.push([fid, i+1, "'"+f.box, "'"+f.desc, '']); });  // ' : 시트가 수식·숫자로 바꾸지 않게
+      });
+      if (add2.length){ var shF = sheet_('Faces'); shF.getRange(shF.getLastRow()+1, 1, add2.length, 5).setValues(add2); }
+      return out_({ok:true, added:add2.length});
+    }
+    if (a==='setPerson'){
+      lock.waitLock(10000);
+      var nm = cleanText(p.name, 30); if (!nm) return out_({ok:false, error:'이름을 입력하세요'});
+      var row = [nm, p['public']===true?'예':'', p.hidden===true?'예':''];
+      var ex = p.personId ? rows_('People').filter(function(x){return String(x['사람ID'])===String(p.personId);})[0] : null;
+      if (ex){ sheet_('People').getRange(ex._row,2,1,3).setValues([row]); if (p.hidden!==true) sheet_('People').getRange(ex._row,5).setValue(''); return out_({ok:true, personId:String(ex['사람ID'])}); }
+      var pid = 'p' + Date.now().toString(36) + Math.floor(Math.random()*1296).toString(36);
+      sheet_('People').appendRow([pid].concat(row).concat(['']));
+      return out_({ok:true, personId:pid});
+    }
+    if (a==='assignFaces'){  // personId '-' = 사람 아님/건너뛰기, '' = 지정 취소
+      lock.waitLock(20000);
+      var to = String(p.personId||'');
+      if (to && to!=='-' && !rows_('People').some(function(x){return String(x['사람ID'])===to;})) return out_({ok:false, error:'없는 사람'});
+      var wantF = {}; (p.faceIds||[]).forEach(function(k){ wantF[k] = 1; });
+      var n3 = setFacePeople_(function(f){ return wantF[f['파일ID']+'#'+f['번호']] ? to : null; });
+      return out_({ok:true, changed:n3});
+    }
+    if (a==='deletePerson'){
+      lock.waitLock(20000);
+      var dp = rows_('People').filter(function(x){return String(x['사람ID'])===String(p.personId);})[0];
+      setFacePeople_(function(f){ return String(f['사람ID'])===String(p.personId) ? '' : null; });
+      if (dp) sheet_('People').deleteRow(dp._row);
+      return out_({ok:true});
+    }
+    if (a==='clearFaces'){  // 얼굴 정보 전부 지우기
+      lock.waitLock(20000);
+      ['Faces','People'].forEach(function(n){ var sh3 = sheet_(n), last = sh3.getLastRow(); if (last > 1) sh3.deleteRows(2, last-1); });
+      return out_({ok:true});
+    }
     return out_({ok:false, error:'알 수 없는 요청'});
   }catch(err){ return out_({ok:false, error:'서버 오류'}); }
   finally{ if (wrote) bump_(); try{lock.releaseLock();}catch(x){} }
@@ -245,11 +304,11 @@ function home_(email){
     tags:Object.keys(tags).map(function(t){return {tag:t,count:tags[t]};}).sort(function(a,b){return b.count-a.count;}),
     featured:featured};
 }
-function media_(email, albumId, tag, onlyLiked){
+function media_(email, albumId, tag, onlyLiked, only){
   var liked = {}, count = {};
   rows_('Likes').forEach(function(l){count[l['파일ID']]=(count[l['파일ID']]||0)+1; if(normalizeEmail(l['이메일'])===email) liked[l['파일ID']]=true;});
   return rows_('Media').filter(function(m){
-    return (!albumId || m['앨범ID']===albumId) && (!tag || String(m['태그']).split(',').indexOf(tag)>=0) && (!onlyLiked || liked[m['파일ID']]);
+    return (!only || only[m['파일ID']]) && (!albumId || m['앨범ID']===albumId) && (!tag || String(m['태그']).split(',').indexOf(tag)>=0) && (!onlyLiked || liked[m['파일ID']]);
   }).map(function(m){return {fileId:m['파일ID'],albumId:m['앨범ID'],taken:m['촬영시각'],kind:m['종류'],name:m['이름'],tags:String(m['태그']).split(',').filter(Boolean),likes:count[m['파일ID']]||0,liked:!!liked[m['파일ID']]};})
    .sort(function(a,b){ return a.albumId===b.albumId ? (a.taken<b.taken?-1:a.taken>b.taken?1:0) : (a.albumId<b.albumId?1:-1); });
 }
@@ -268,5 +327,42 @@ function syncInbox(){
     n++;
   }
   if (n) bump_();
+  return n;
+}
+
+// ── 얼굴(사람별 보기). 분석은 관리자 기기 브라우저에서만, 여기에는 상자와 특징값만 저장 ──
+function cleanFace_(f){
+  if (!f) return null;
+  var b = (f.box||[]).map(Number);
+  if (b.length!==4 || b.some(function(x){return !(x>=0 && x<=1);})) return null;
+  var d = String(f.desc||'');
+  if (!/^[A-Za-z0-9+\/]{170,172}={0,2}$/.test(d)) return null;
+  return {box:b.map(function(x){return Math.round(x*10000)/10000;}).join(','), desc:d};
+}
+function personVisible_(p){ return String(p['공개'])==='예' && String(p['숨김'])!=='예'; }
+function personFiles_(pid, admin){
+  var pp = rows_('People').filter(function(x){return String(x['사람ID'])===pid;})[0], out = {};
+  if (!pp || (!admin && !personVisible_(pp))) return out;
+  rows_('Faces').forEach(function(f){ if (String(f['사람ID'])===pid) out[f['파일ID']] = 1; });
+  return out;
+}
+function people_(admin){
+  var by = {};
+  rows_('Faces').forEach(function(f){ var pid = String(f['사람ID']||''); if (!pid || pid==='-') return;
+    var o = by[pid] || (by[pid] = {files:{}, cover:null, area:0});
+    o.files[f['파일ID']] = 1;
+    var bx = String(f['상자']||'').replace(/^'/,''), b = bx.split(',').map(Number), ar = (b[2]||0)*(b[3]||0);
+    if (ar > o.area){ o.area = ar; o.cover = {fileId:f['파일ID'], box:bx}; } });
+  return rows_('People').filter(function(p){ return admin || personVisible_(p); }).map(function(p){
+    var o = by[String(p['사람ID'])] || {files:{}, cover:null}, r = {id:String(p['사람ID']), name:String(p['이름']), count:Object.keys(o.files).length, cover:o.cover};
+    if (admin){ r['public'] = String(p['공개'])==='예'; r.hidden = String(p['숨김'])==='예'; r.optOut = String(p['빼기요청']||''); }
+    return r;
+  }).filter(function(r){ return admin || r.count; }).sort(function(a,b){ return b.count-a.count; });
+}
+// 얼굴 시트의 사람ID 열을 한 번에 다시 쓰기(fn이 null이 아닌 값을 주면 그 값으로)
+function setFacePeople_(fn){
+  var fs = rows_('Faces'); if (!fs.length) return 0;
+  var n = 0, col = fs.map(function(f){ var v = fn(f); if (v!==null && v!==undefined && String(f['사람ID']||'')!==v){ n++; return [v]; } return [String(f['사람ID']||'')]; });
+  if (n) sheet_('Faces').getRange(2, 5, col.length, 1).setValues(col);
   return n;
 }

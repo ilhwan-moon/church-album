@@ -249,19 +249,21 @@ function route(hash){
   else if (p[0] === 'tag' && p[1]) view = {name:'tag', tag:p[1]};
   else if (p[0] === 'liked') view = {name:'liked'};
   else if (p[0] === 'admin' && me.level === 'admin') view = {name:'admin'};
+  else if (p[0] === 'faces' && me.level === 'admin') view = {name:'faces'};
+  else if (p[0] === 'person' && p[1]) view = {name:'person', id:p[1]};
   else view = {name:'albums'};
   render();
 }
 function render(){
   if (!me || me.level === 'none') return;
   endSelect(true); drawNav(); window.scrollTo(0, 0);
-  ({albums:homeView, album:albumView, all:allView, search:searchView, tag:tagView, liked:likedView, admin:adminView})[view.name]();
+  ({albums:homeView, album:albumView, all:allView, search:searchView, tag:tagView, liked:likedView, admin:adminView, faces:facesView, person:personView})[view.name]();
 }
 function drawNav(){
   nav.hidden = false;
   var items = [['albums','albums',t('tAlbums')],['all','grid',t('tAll')],['search','search',t('tSearch')],['liked','heart',t('tLiked')]];
   if (me.level === 'admin') items.push(['admin','shield',t('tAdmin')]);
-  var cur = view.name === 'album' ? 'albums' : view.name === 'tag' ? 'search' : view.name;
+  var cur = view.name === 'album' ? 'albums' : (view.name === 'tag' || view.name === 'person') ? 'search' : view.name === 'faces' ? 'admin' : view.name;
   nav.innerHTML = '';
   items.forEach(function(x){
     var b = btn('', ico(x[1]) + '<span>'+h(x[2])+'</span>', function(){ go(x[0] === 'albums' ? '#/' : '#/'+x[0]); });
@@ -409,9 +411,10 @@ function allView(){
   }).catch(function(){});
 }
 
-/* ── 찾기: 검색창 + 태그 모아보기 (얼굴 인식이 생기면 사람 이름도 여기서) ── */
+/* ── 찾기: 검색창 + 사람(얼굴) + 태그 모아보기 ── */
 function searchView(){
-  loadHome().then(function(d){
+  Promise.all([loadHome(), loadPeople()]).then(function(rs){
+    var d = rs[0], ps = rs[1] || [];
     if (view.name !== 'search') return;
     app.innerHTML = '';
     app.appendChild(head(t('tSearch')));
@@ -420,6 +423,8 @@ function searchView(){
     function run(){
       var q = v('q').trim().toLowerCase(); out.innerHTML = '';
       var tags = (d.tags||[]).filter(function(x){ return !q || x.tag.toLowerCase().indexOf(q) >= 0; });
+      var pp = ps.filter(function(p){ return !q || p.name.toLowerCase().indexOf(q) >= 0; });
+      if (pp.length){ out.appendChild(el('div','eyebrow','<span class="badge">'+ico('people')+'</span>'+h(t('people')))); out.appendChild(peopleRow(pp)); }
       var albs = q ? d.albums.filter(function(a){ return (a.title+' '+a.event+' '+a.albumId+' '+fmtDay(a.albumId)).toLowerCase().indexOf(q) >= 0; }) : [];
       if (tags.length){
         out.appendChild(el('div','eyebrow','<span class="badge">'+ico('tag')+'</span>'+h(t('tagsHead'))));
@@ -433,7 +438,7 @@ function searchView(){
         albs.forEach(function(a){ var c = btn('acard'), cv = el('div','cv skel'); cv.appendChild(img(a.cover)); c.appendChild(cv); c.appendChild(el('span','t', h(albumTitle(a)))); c.appendChild(el('span','d', h(a.title ? fmtDay(a.albumId) : countText(a)))); c.onclick = function(){ go('#/album/'+encodeURIComponent(a.albumId)); }; ag.appendChild(c); });
         out.appendChild(ag);
       }
-      if (!tags.length && !albs.length) out.appendChild(el('p','empty', h(q ? t('noResult') : t('noTags'))));
+      if (!tags.length && !albs.length && !pp.length) out.appendChild(el('p','empty', h(q ? t('noResult') : t('noTags'))));
     }
     var deb; $('#q').oninput = function(){ clearTimeout(deb); deb = setTimeout(function(){ history.replaceState(null, '', '#/search/'+encodeURIComponent(v('q'))); run(); }, 150); };
     run();
@@ -441,7 +446,7 @@ function searchView(){
 }
 function tagView(){ listView('tag_'+view.tag, {tag:view.tag}, '#' + view.tag, true); }
 function likedView(){ listView('liked', {liked:true}, t('tLiked'), false, t('noLiked')); }
-function listView(key, q, title, back, emptyMsg){
+function listView(key, q, title, back, emptyMsg, after){
   var want = view; loading();
   cached(key, function(){ return api('media', q); }, function(j){
     if (view !== want) return;
@@ -450,6 +455,7 @@ function listView(key, q, title, back, emptyMsg){
     app.appendChild(tools(list));
     if (!list.length) app.appendChild(el('p','empty', h(emptyMsg || t('empty'))));
     app.appendChild(tiles(list, list, 0));
+    if (after) after(list);
   }).catch(function(){});
 }
 
@@ -621,6 +627,239 @@ function exifDate(file){
 function localIso(d){ function p(n){ return (n<10?'0':'')+n; } return d.getFullYear()+'-'+p(d.getMonth()+1)+'-'+p(d.getDate())+'T'+p(d.getHours())+':'+p(d.getMinutes())+':'+p(d.getSeconds()); }
 function b64(file){ return new Promise(function(res, rej){ var r = new FileReader(); r.onload = function(){ res(String(r.result).split(',')[1]); }; r.onerror = rej; r.readAsDataURL(file); }); }
 
+/* ── 얼굴로 사람별 보기 ──
+   분석은 관리자 기기 브라우저에서만(face-api, 파일은 이 사이트 안에 있음). 서버에는 얼굴 상자와 특징값만 저장.
+   이름은 관리자만 붙이고, '공개'(본인 동의)한 사람만 성도들에게 보임. 본인이 빼 달라고 하면 바로 숨김. */
+var peopleData = null, peopleP = null;
+function loadPeople(force){
+  if (peopleData && !force) return Promise.resolve(peopleData);
+  if (!peopleP || force) peopleP = api('people').then(function(j){ peopleData = j && j.ok ? j.people : []; return peopleData; }).catch(function(){ return peopleData || []; }).then(function(x){ peopleP = null; return x; });
+  return peopleP;
+}
+function loadImg(url){ return new Promise(function(res, rej){ var im = new Image(); im.onload = function(){ res(im); }; im.onerror = rej; im.src = url; }); }
+function thumbUrl(id){
+  if (mem['t'+id]) return Promise.resolve(mem['t'+id]);
+  return new Promise(function(res){ var im = el('img'); im.dataset.id = id; im.onload = function(){ res(im.src); }; im.onerror = function(){ res(null); }; need(im); setTimeout(function(){ res(im.src || null); }, 30000); });
+}
+var cropMem = {}, cropQ = [], cropRun = 0;
+function faceEl(fileId, box, cls){
+  var b = String(box).split(',').map(Number), key = fileId + '|' + b.join(','), c = el('span', 'face skel ' + (cls||''));
+  function put(u){ c.style.backgroundImage = 'url(' + u + ')'; c.classList.remove('skel'); }
+  if (cropMem[key]){ put(cropMem[key]); return c; }
+  cropQ.push(function(){
+    return (b[2] < 0.12 ? preview(fileId) : thumbUrl(fileId)).then(function(u){ return u ? loadImg(u) : null; }).then(function(im){
+      if (!im) return;
+      var W = im.naturalWidth, H = im.naturalHeight, s = Math.max(b[2]*W, b[3]*H) * 1.5, cx = (b[0] + b[2]/2) * W, cy = (b[1] + b[3]/2) * H;
+      var cv = document.createElement('canvas'); cv.width = cv.height = 120; var g = cv.getContext('2d');
+      g.fillStyle = '#d9d2c8'; g.fillRect(0, 0, 120, 120);
+      var sx = cx - s/2, sy = cy - s/2, x0 = Math.max(0, sx), y0 = Math.max(0, sy), x1 = Math.min(W, sx + s), y1 = Math.min(H, sy + s), k = 120 / s;
+      g.drawImage(im, x0, y0, x1 - x0, y1 - y0, (x0 - sx) * k, (y0 - sy) * k, (x1 - x0) * k, (y1 - y0) * k);
+      put(cropMem[key] = cv.toDataURL('image/jpeg', .85));
+    }).catch(function(){});
+  });
+  pumpCrops();
+  return c;
+}
+function pumpCrops(){ while (cropRun < 3 && cropQ.length){ cropRun++; cropQ.shift()().then(function(){ cropRun--; pumpCrops(); }); } }
+
+var FA = null;
+function loadFaceApi(){
+  if (FA) return FA;
+  FA = new Promise(function(res, rej){ var s = document.createElement('script'); s.src = 'vendor/face/face-api.js'; s.onload = res; s.onerror = rej; document.head.appendChild(s); })
+    .then(function(){ var u = 'vendor/face/model'; return Promise.all([faceapi.nets.ssdMobilenetv1.loadFromUri(u), faceapi.nets.faceLandmark68Net.loadFromUri(u), faceapi.nets.faceRecognitionNet.loadFromUri(u)]); })
+    .catch(function(e){ FA = null; throw e; });
+  return FA;
+}
+// 특징값 128개 → 1바이트씩(작게 저장)
+function q8(d){ var s = ''; for (var i = 0; i < 128; i++){ var x = Math.max(-127, Math.min(127, Math.round(d[i] * 400))); s += String.fromCharCode(x & 255); } return btoa(s); }
+function dq8(b){ var s = atob(b), f = new Float32Array(128); for (var i = 0; i < 128; i++){ var x = s.charCodeAt(i); f[i] = (x > 127 ? x - 256 : x) / 400; } return f; }
+function fdist(a, b){ var s = 0; for (var i = 0; i < 128; i++){ var d = a[i] - b[i]; s += d*d; } return Math.sqrt(s); }
+function detectFaces(url){
+  return loadImg(url).then(function(im){
+    return faceapi.detectAllFaces(im, new faceapi.SsdMobilenetv1Options({minConfidence:.5})).withFaceLandmarks().withFaceDescriptors().then(function(rs){
+      var W = im.naturalWidth, H = im.naturalHeight;
+      return rs.filter(function(r){ return r.detection.box.width >= 28; }).map(function(r){ var x = r.detection.box;
+        var bx = [Math.max(0, x.x/W), Math.max(0, x.y/H)]; bx.push(Math.min(1 - bx[0], x.width/W)); bx.push(Math.min(1 - bx[1], x.height/H));
+        return {box:bx, desc:q8(r.descriptor)}; });
+    });
+  });
+}
+// 이름 있는 사람과 가까우면 '제안', 나머지는 서로 비슷한 것끼리 묶기
+function groupFaces(F){
+  var faces = F.faces.filter(function(f){ return f.no > 0 && f.desc; }), samples = {};
+  faces.forEach(function(f){ f.id = f.fileId + '#' + f.no; f.v = f.v || dq8(f.desc);
+    if (f.personId && f.personId !== '-'){ var a = samples[f.personId] || (samples[f.personId] = []); if (a.length < 40) a.push(f.v); } });
+  var sugg = {}, rest = [];
+  faces.forEach(function(f){ if (f.personId) return;
+    var best = null, bd = .5; Object.keys(samples).forEach(function(pid){ samples[pid].forEach(function(v){ var d = fdist(f.v, v); if (d < bd){ bd = d; best = pid; } }); });
+    if (best) (sugg[best] = sugg[best] || []).push(f); else rest.push(f); });
+  var groups = [];
+  rest.forEach(function(f){
+    var bg = null, bd = .5; groups.forEach(function(g){ var d = fdist(f.v, g.c); if (d < bd){ bd = d; bg = g; } });
+    if (!bg){ groups.push({f:[f], s:Float32Array.from(f.v), c:Float32Array.from(f.v)}); return; }
+    bg.f.push(f); for (var i = 0; i < 128; i++){ bg.s[i] += f.v[i]; bg.c[i] = bg.s[i] / bg.f.length; }
+  });
+  groups.sort(function(a, b){ return b.f.length - a.f.length; });
+  return {sugg:sugg, groups:groups.filter(function(g){ return g.f.length > 1; }), singles:groups.filter(function(g){ return g.f.length === 1; }).map(function(g){ return g.f[0]; })};
+}
+function personById(F, id){ return F.people.filter(function(p){ return p.id === id; })[0]; }
+function assign(F, faces, pid){
+  return api('assignFaces', {personId:pid, faceIds:faces.map(function(f){ return f.id; })}).then(function(r){
+    if (!r.ok){ toast(r.error || t('serverErr')); return false; }
+    faces.forEach(function(f){ f.personId = pid; });
+    F.people.forEach(function(p){ var files = {}; F.faces.forEach(function(f){ if (f.personId === p.id) files[f.fileId] = 1; }); p.count = Object.keys(files).length;
+      if (!p.cover){ var c = F.faces.filter(function(f){ return f.personId === p.id; })[0]; if (c) p.cover = {fileId:c.fileId, box:c.box}; } });
+    peopleData = null; return true;
+  });
+}
+function nameSheet(F, faces, done){
+  var names = F.people.map(function(p){ return p.name; });
+  var s = sheet('<h2 class="sheet-title">'+h(t('nameIt'))+'</h2><div class="faces sm" id="nf"></div>'+
+    '<label class="field">'+h(t('pName'))+'<input id="pn" maxlength="30" list="dlP" autocomplete="off"></label><datalist id="dlP">'+names.map(function(x){ return '<option value="'+h(x)+'">'; }).join('')+'</datalist>'+
+    (F.people.length ? '<div class="chips" id="pch">'+F.people.slice(0, 12).map(function(p){ return '<button type="button" class="chip" data-n="'+h(p.name)+'">'+h(p.name)+'</button>'; }).join('')+'</div>' : '')+
+    '<label class="check"><input type="checkbox" id="pc"><span>'+h(t('consent'))+'</span></label>'+
+    '<button type="button" class="btn-block" id="ps">'+h(t('save'))+'</button>');
+  faces.slice(0, 8).forEach(function(f){ $('#nf', s).appendChild(faceEl(f.fileId, f.box)); });
+  s.querySelectorAll('#pch .chip').forEach(function(c){ c.onclick = function(){ $('#pn', s).value = c.dataset.n; }; });
+  setTimeout(function(){ $('#pn', s).focus(); }, 50);
+  $('#ps', s).onclick = function(){
+    var nm = $('#pn', s).value.trim(); if (!nm) return;
+    var b = $('#ps', s); b.disabled = true;
+    var ex = F.people.filter(function(p){ return p.name === nm; })[0];
+    (ex ? Promise.resolve(ex) : api('setPerson', {name:nm, 'public':$('#pc', s).checked}).then(function(r){
+      if (!r.ok) throw new Error(r.error); var p = {id:r.personId, name:nm, count:0, cover:null, 'public':$('#pc', s).checked, hidden:false, optOut:''}; F.people.push(p); return p; }))
+    .then(function(p){ return assign(F, faces, p.id); })
+    .then(function(ok){ if (ok){ s.remove(); toast(t('saved')); done(); } else b.disabled = false; })
+    .catch(function(e){ b.disabled = false; toast(e.message || t('serverErr')); });
+  };
+}
+function personSheet(F, p, done){
+  var mine = F.faces.filter(function(f){ return f.personId === p.id; });
+  var s = sheet('<h2 class="sheet-title">'+h(p.name)+'</h2>'+(p.optOut ? '<p class="err">'+h(t('optOutReq'))+': '+h(p.optOut)+'</p>' : '')+
+    '<label class="field">'+h(t('pName'))+'<input id="pn" maxlength="30" value="'+h(p.name)+'"></label>'+
+    '<label class="check"><input type="checkbox" id="pc"'+(p['public'] ? ' checked' : '')+'><span>'+h(t('consent'))+'</span></label>'+
+    '<label class="check"><input type="checkbox" id="ph"'+(p.hidden ? ' checked' : '')+'><span>'+h(t('hide'))+'</span></label>'+
+    '<button type="button" class="btn-block" id="ps">'+h(t('save'))+'</button>'+
+    '<p class="hint">'+h(t('tapToExclude'))+'</p><div class="faces sm" id="pf"></div>'+
+    '<div class="tools"><button type="button" class="pill" id="px">'+h(t('notThis'))+'</button><button type="button" class="pill" id="pv">'+h(t('viewPhotos'))+'</button><span class="sp"></span><button type="button" class="pill" id="pd">'+h(t('del'))+'</button></div>');
+  var off = {};
+  mine.slice(0, 60).forEach(function(f){ var b = btn('fbtn'); b.appendChild(faceEl(f.fileId, f.box)); b.onclick = function(){ off[f.id] = !off[f.id]; b.classList.toggle('off', off[f.id]); }; $('#pf', s).appendChild(b); });
+  $('#ps', s).onclick = function(){ var nm = $('#pn', s).value.trim(); if (!nm) return; this.disabled = true;
+    api('setPerson', {personId:p.id, name:nm, 'public':$('#pc', s).checked, hidden:$('#ph', s).checked}).then(function(r){ if (!r.ok) return toast(r.error);
+      p.name = nm; p['public'] = $('#pc', s).checked; p.hidden = $('#ph', s).checked; if (!p.hidden) p.optOut = ''; peopleData = null; s.remove(); toast(t('saved')); done(); }); };
+  $('#px', s).onclick = function(){ var fs = mine.filter(function(f){ return off[f.id]; }); if (!fs.length) return; assign(F, fs, '-').then(function(){ s.remove(); done(); }); };
+  $('#pv', s).onclick = function(){ s.remove(); go('#/person/' + encodeURIComponent(p.id)); };
+  $('#pd', s).onclick = function(){ if (!confirm(t('delPersonQ'))) return; api('deletePerson', {personId:p.id}).then(function(){
+    F.faces.forEach(function(f){ if (f.personId === p.id) f.personId = ''; }); F.people = F.people.filter(function(x){ return x !== p; }); peopleData = null; s.remove(); done(); }); };
+}
+var scan = null;
+function facesView(){
+  var want = view; loading();
+  Promise.all([api('faces'), api('media', {})]).then(function(rs){
+    if (view !== want) return;
+    if (!rs[0].ok){ app.innerHTML = ''; app.appendChild(head(t('faces'), '', true)); app.appendChild(el('p','empty', h(t('needServer')))); return; }
+    var F = rs[0], images = (rs[1].media || []).filter(function(m){ return m.kind !== 'video'; });
+    drawFaces(F, images);
+  }).catch(function(){});
+}
+function drawFaces(F, images){
+  if (view.name !== 'faces') return;
+  var scanned = {}; F.faces.forEach(function(f){ scanned[f.fileId] = 1; });
+  var todo = images.filter(function(m){ return !scanned[m.fileId]; }).map(function(m){ return m.fileId; });
+  app.innerHTML = '';
+  app.appendChild(head(t('faces'), '', true));
+  app.appendChild(el('div','card note', '<span class="badge">'+ico('shield')+'</span><p>'+h(t('facesNote'))+'</p>'));
+  // 분석 진행
+  var sc = el('div','card scan'), info = el('p','meta'), bar = el('div','prog','<i></i>'), row = el('div','tools');
+  function nFaces(){ return F.faces.filter(function(f){ return f.no > 0; }).length; }
+  function upd(){ var d = images.length - todo.length + (scan ? scan.done : 0);
+    info.textContent = scan && scan.loading ? t('scanLoading') : t('scanInfo', {n:images.length, d:Math.min(d, images.length), f:nFaces() + (scan ? scan.found : 0)});
+    bar.firstChild.style.width = (images.length ? Math.round(100 * Math.min(d, images.length) / images.length) : 0) + '%'; }
+  sc.appendChild(info); sc.appendChild(bar); sc.appendChild(row); app.appendChild(sc);
+  if (scan) row.appendChild(btn('pill', h(t('scanStop')), function(){ scan.stop = true; this.disabled = true; }));
+  else if (todo.length) row.appendChild(btn('pill primary', ico('search') + h(t('scanStart')), function(){ runScan(F, images, todo); }));
+  else row.appendChild(el('span','meta', h(t('scanAll'))));
+  upd(); if (scan) scan.upd = upd;
+  // 이름 있는 사람
+  if (F.people.length){
+    app.appendChild(el('div','eyebrow','<span class="badge">'+ico('people')+'</span>'+h(t('named'))));
+    var pg = el('div','people');
+    F.people.forEach(function(p){
+      var b = btn('pcard'); b.appendChild(p.cover ? faceEl(p.cover.fileId, p.cover.box) : el('span','face', ico('user')));
+      b.appendChild(el('b','', h(p.name))); b.appendChild(el('small','', h(countText({count:p.count})) +
+        (!p['public'] ? ' · ' + h(t('privateBadge')) : '') + (p.hidden ? ' · ' + h(t('hiddenBadge')) : '') + (p.optOut ? ' · ⚠' : '')));
+      b.onclick = function(){ personSheet(F, p, function(){ drawFaces(F, images); }); };
+      pg.appendChild(b);
+    });
+    app.appendChild(pg);
+  }
+  var G = groupFaces(F), redraw = function(){ drawFaces(F, images); };
+  function groupCard(title, faces, yesLabel, onYes){
+    var c = el('div','card fgroup'), off = {};
+    c.appendChild(el('div','fg-head', '<b>'+h(title)+'</b><small>'+faces.length+'</small>'));
+    var fw = el('div','faces'); faces.slice(0, 24).forEach(function(f){ var b = btn('fbtn'); b.appendChild(faceEl(f.fileId, f.box)); b.onclick = function(){ off[f.id] = !off[f.id]; b.classList.toggle('off', off[f.id]); }; fw.appendChild(b); });
+    c.appendChild(fw);
+    var tl = el('div','tools'), pick = function(){ return faces.filter(function(f){ return !off[f.id]; }); };
+    tl.appendChild(btn('pill primary', h(yesLabel), function(){ var fs = pick(); if (fs.length) onYes(fs); }));
+    tl.appendChild(btn('pill', h(t('skip')), function(){ var fs = pick(); if (fs.length) assign(F, fs, '-').then(redraw); }));
+    c.appendChild(tl); return c;
+  }
+  var any = false;
+  Object.keys(G.sugg).forEach(function(pid){ var p = personById(F, pid); if (!p) return; any = true;
+    app.appendChild(groupCard(t('suggest', {name:p.name}), G.sugg[pid], t('yes'), function(fs){ assign(F, fs, pid).then(redraw); })); });
+  if (G.groups.length){ any = true;
+    app.appendChild(el('div','eyebrow','<span class="badge">'+ico('people')+'</span>'+h(t('sameFace'))));
+    G.groups.slice(0, 12).forEach(function(g){ app.appendChild(groupCard(t('sameFace'), g.f, t('nameIt'), function(fs){ nameSheet(F, fs, redraw); })); });
+  }
+  if (G.singles.length){ any = true;
+    app.appendChild(el('div','eyebrow','<span class="badge">'+ico('user')+'</span>'+h(t('others'))+' · '+G.singles.length));
+    var sw = el('div','faces');
+    G.singles.slice(0, 60).forEach(function(f){ var b = btn('fbtn'); b.appendChild(faceEl(f.fileId, f.box)); b.onclick = function(){ nameSheet(F, [f], redraw); }; sw.appendChild(b); });
+    app.appendChild(sw);
+  }
+  if (!any && !F.people.length) app.appendChild(el('p','empty', h(t('noFaceYet'))));
+  if (F.faces.length){ var z = el('div','tools'); z.style.marginTop = '28px';
+    z.appendChild(btn('pill', h(t('clearFaces')), function(){ if (!confirm(t('clearQ'))) return; api('clearFaces').then(function(){ peopleData = null; facesView(); }); })); app.appendChild(z); }
+}
+function runScan(F, images, todo){
+  scan = {stop:false, done:0, found:0, loading:true, upd:function(){}};
+  drawFaces(F, images); scan.upd();
+  var batch = [], st = scan;
+  function save(){ if (!batch.length) return Promise.resolve(); var items = batch; batch = [];
+    return api('saveFaces', {items:items}).then(function(){ items.forEach(function(it){ if (!it.faces.length) F.faces.push({fileId:it.fileId, no:0, box:'', desc:'', personId:''});
+      it.faces.forEach(function(f, i){ F.faces.push({fileId:it.fileId, no:i+1, box:f.box.map(function(x){ return Math.round(x*10000)/10000; }).join(','), desc:f.desc, personId:''}); }); }); }).catch(function(){}); }
+  loadFaceApi().then(function(){
+    st.loading = false; st.upd();
+    var list = todo.slice();
+    return (function next(){
+      if (st.stop || !list.length) return save();
+      var id = list.shift();
+      return preview(id).then(function(u){ return u ? detectFaces(u) : null; }).catch(function(){ return null; }).then(function(fs){
+        st.done++; if (fs){ batch.push({fileId:id, faces:fs}); st.found += fs.length; }
+        st.upd(); return batch.length >= 6 ? save() : null;
+      }).then(next);
+    })();
+  }).catch(function(){ toast(t('scanFail')); }).then(function(){ scan = null; if (view.name === 'faces') drawFaces(F, images); });
+}
+function personView(){
+  var id = view.id, want = view;
+  loadPeople().then(function(ps){
+    if (view !== want) return;
+    var p = ps.filter(function(x){ return x.id === id; })[0];
+    listView('p_' + id, {personId:id}, p ? p.name : t('person'), true, t('empty'), function(){
+      var d = el('div','optout'); d.appendChild(btn('linkbtn', h(t('optOutBtn')), function(){
+        if (!confirm(t('optOutQ'))) return; api('faceOptOut', {personId:id}).then(function(r){ if (r.ok){ toast(t('optOutDone')); peopleData = null; store(ckey('p_' + id), null); go('#/search'); } }); }));
+      app.appendChild(d); });
+  });
+}
+function peopleRow(ps){
+  var r = el('div','prow');
+  ps.forEach(function(p){ var b = btn('pchip'); b.appendChild(p.cover ? faceEl(p.cover.fileId, p.cover.box) : el('span','face', ico('user')));
+    b.appendChild(el('b','', h(p.name))); if (me.level === 'admin' && (!p['public'] || p.hidden)) b.classList.add('priv');
+    b.onclick = function(){ go('#/person/' + encodeURIComponent(p.id)); }; r.appendChild(b); });
+  return r;
+}
+
 /* ── 관리 ── */
 function adminView(){
   loading();
@@ -628,7 +867,8 @@ function adminView(){
     if (view.name !== 'admin') return;
     app.innerHTML = '';
     app.appendChild(head(t('members')));
-    var r = el('div','tools'); r.appendChild(btn('pill', ico('sync') + h(t('sync')), function(){ this.disabled = true; var b = this; api('sync').then(function(x){ toast(t('synced',{n:x.added||0})); b.disabled = false; loadHome(true); }); })); app.appendChild(r);
+    var r = el('div','tools'); r.appendChild(btn('pill', ico('sync') + h(t('sync')), function(){ this.disabled = true; var b = this; api('sync').then(function(x){ toast(t('synced',{n:x.added||0})); b.disabled = false; loadHome(true); }); }));
+    r.appendChild(btn('pill', ico('people') + h(t('faces')), function(){ go('#/faces'); })); app.appendChild(r);
     var list = (j.members||[]).sort(function(a,b){ return (a.status==='신청중'?0:1) - (b.status==='신청중'?0:1); });
     me.pending = list.filter(function(x){ return x.status === '신청중'; }).length; drawNav();
     if (!list.length) app.appendChild(el('p','empty', h(t('noApply'))));

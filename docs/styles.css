@@ -241,3 +241,33 @@ button { cursor: pointer; }
 .status { display: inline-block; padding: 1px 9px; border-radius: 999px; font-size: 12px; font-weight: 700; background: var(--surface-2); color: var(--muted); }
 .status.pending { background: var(--primary-soft); color: var(--primary-deep); }
 .status.ok { background: var(--sage-soft); color: var(--sage); }
+
+/* ── 얼굴·사람 ── */
+.face { width: 100%; aspect-ratio: 1; border-radius: 50%; background: var(--surface-3) center/cover no-repeat; color: var(--faint); display: grid; place-items: center; overflow: hidden; }
+.face .ico svg { width: 45%; height: 45%; }
+.faces { display: grid; grid-template-columns: repeat(auto-fill, minmax(64px, 1fr)); gap: 10px; margin: 10px 0 12px; }
+.faces.sm { grid-template-columns: repeat(auto-fill, minmax(52px, 1fr)); gap: 8px; }
+.fbtn { padding: 0; border: 0; background: none; border-radius: 50%; position: relative; transition: opacity .15s, transform .15s; }
+.fbtn.off { opacity: .28; transform: scale(.9); }
+.fbtn.off::after { content: ''; position: absolute; inset: 0; border-radius: 50%; border: 2px dashed var(--faint); }
+.people { display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 14px; }
+.pcard { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 12px 8px; border-radius: 18px; border: 1px solid var(--line-2); background: var(--surface); box-shadow: var(--shadow); color: inherit; min-width: 0; }
+.pcard .face { width: 72px; }
+.pcard b, .pchip b { font-size: .95rem; color: var(--ink); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pcard small { color: var(--faint); font-size: .78rem; text-align: center; }
+.prow { display: flex; gap: 14px; overflow-x: auto; padding: 2px 2px 8px; scrollbar-width: none; }
+.prow::-webkit-scrollbar { display: none; }
+.pchip { display: flex; flex-direction: column; align-items: center; gap: 6px; width: 76px; flex: none; padding: 0; border: 0; background: none; color: inherit; }
+.pchip .face { width: 68px; box-shadow: 0 0 0 2px var(--surface), 0 0 0 3.5px var(--line); }
+.pchip.priv .face { opacity: .6; }
+.card.note { display: flex; gap: 12px; align-items: flex-start; padding: 14px 16px; margin-bottom: 12px; }
+.card.note p { margin: 0; color: var(--ink-2); font-size: .9rem; line-height: 1.55; }
+.card.note .badge { display: inline-grid; place-items: center; width: 2.2rem; height: 2.2rem; border-radius: 12px; background: var(--primary-soft); color: var(--primary-deep); flex: none; }
+.card.scan { margin-bottom: 8px; padding: 14px 16px 6px; }
+.card.scan .meta { margin: 0; color: var(--ink-2); font-size: .92rem; }
+.fgroup { margin: 0 0 14px; padding: 14px 16px 4px; }
+.fg-head { display: flex; align-items: baseline; gap: 8px; }
+.fg-head b { color: var(--ink); }
+.fg-head small { color: var(--faint); }
+.optout { text-align: center; margin: 28px 0 8px; }
+.linkbtn { border: 0; background: none; color: var(--muted); font-size: .85rem; text-decoration: underline; padding: 8px; }
